@@ -1,5 +1,6 @@
--- Dead Rails HUD for Matcha: bank code, most valuable loot, nearest mineable ore.
--- Stop and remove all three lines: _G.DeadRailsHUDEnabled = false
+-- Dead Rails HUD for Matcha: bank code, most valuable loot, nearest mineable ore,
+-- and a countdown to night during the day or the next day during the night.
+-- Stop and remove all four lines: _G.DeadRailsHUDEnabled = false
 -- Restart: run this script again; it enables the HUD automatically.
 -- Graphic arrows point relative to camera yaw; no direction text is appended.
 -- Loot names and prices are read from live ECS Name and Valuable on every update.
@@ -29,7 +30,9 @@ end
 local bankLabel = makeLabel("Bank code: searching...", Color3.fromRGB(255, 220, 70))
 local itemLabel = makeLabel("Best item: searching...", Color3.fromRGB(100, 240, 170))
 local oreLabel = makeLabel("Nearest ore: searching...", Color3.fromRGB(100, 190, 255))
+local timeLabel = makeLabel("Day/night: waiting for clock", Color3.fromRGB(220, 180, 255))
 state.label, state.itemLabel, state.oreLabel = bankLabel, itemLabel, oreLabel
+state.timeLabel = timeLabel
 local function makeArrow(color)
     local arrow = {}
     for i=1,3 do
@@ -86,6 +89,7 @@ state.stop = function()
     pcall(function() bankLabel.Visible=false bankLabel:Remove() end)
     pcall(function() itemLabel.Visible=false itemLabel:Remove() end)
     pcall(function() oreLabel.Visible=false oreLabel:Remove() end)
+    pcall(function() timeLabel.Visible=false timeLabel:Remove() end)
     for _, arrow in pairs(arrows) do
         for _, line in ipairs(arrow) do pcall(function() line.Visible=false line:Remove() end) end
     end
@@ -231,6 +235,17 @@ local function entityRecord(entityIndex, entity)
         "ECS entity generation changed")
     return record
 end
+local function scanSharedGC()
+    if gcScanned then return end
+    gcScanned = true
+    local ok, probe = pcall(getgc, {"ShopProperty", "Draggable", "Sellable", "Valuable", "Name",
+        "WorldTimeState", "entity_index"})
+    if ok and type(probe) == "table" then
+        env.__DeadRailsHUDProbe = probe
+    else
+        state.discoveryDetail = "Component discovery unavailable: " .. tostring(probe)
+    end
+end
 local function initializeECS()
     local samples, seen = {}, {}
     for _, objects in ipairs(itemRoots()) do
@@ -294,15 +309,14 @@ local function initializeECS()
     end
     local ecs = inspect(probes)
     if (not ecs or not ecs.name) and not gcScanned then
-        gcScanned = true
-        local ok, probe = pcall(getgc, {"ShopProperty", "Draggable", "Sellable", "Valuable", "Name", "entity_index"})
-        if ok and type(probe) == "table" then
-            env.__DeadRailsHUDProbe = probe
+        scanSharedGC()
+        local probe = env.__DeadRailsHUDProbe
+        if type(probe) == "table" then
             probes[#probes+1] = probe
             fieldCache = {}
             ecs = inspect(probes) or ecs
         else
-            state.nameRegistryDetail = "Name component discovery unavailable: " .. tostring(probe)
+            state.nameRegistryDetail = state.discoveryDetail
         end
     end
     assert(ecs, "Replicated ECS state unavailable")
@@ -531,14 +545,230 @@ local function scanOres()
     state.ores = result
 end
 
+-- WorldTimeClock.estimateHour uses this replicated snapshot, not Lighting's
+-- remapped visual time. The game defines day as [06:00, 22:00).
+local clockColumns, nextClockDiscovery = {}, 0
+local function finite(value)
+    return type(value) == "number" and value > -math.huge and value < math.huge
+end
+local function tableBoolean(address, key)
+    local node = tableField(address, key)
+    assert(memory_read("int", node+12) == 1, "Invalid clock boolean field")
+    -- readtbl's converted boolean value is unreliable; read the TValue itself.
+    return memory_read("int", node) ~= 0
+end
+local function clockColumn(archetype, component)
+    local types = tablePointer(archetype, "types")
+    local cached = clockColumns[archetype]
+    if cached and cached.component == component then
+        if not cached.column then return nil end
+        local slot = arraySlot(types, cached.column)
+        if memory_read("int", slot+12) == 3 and memory_read("double", slot) == component then
+            return cached.column
+        end
+    end
+    local size = memory_read("int", types+8)
+    assert(size >= 0 and size <= 512, "Invalid clock archetype")
+    local column
+    for i=1,size do
+        local slot = arraySlot(types, i)
+        if memory_read("int", slot+12) == 3 and memory_read("double", slot) == component then
+            column = i
+            break
+        end
+    end
+    clockColumns[archetype] = {component=component, column=column}
+    return column
+end
+local function readClockSnapshot(clock)
+    local record = entityRecord(clock.index, clock.entity)
+    local archetype, row = tablePointer(record, "archetype"), tableNumber(record, "row")
+    local columnIndex = clockColumn(archetype, clock.component)
+    assert(columnIndex, "WorldTimeState component missing")
+    local rowEntity = arraySlot(tablePointer(archetype, "entities"), row)
+    assert(memory_read("int", rowEntity+12) == 3 and memory_read("double", rowEntity) == clock.entity,
+        "Clock entity row changed")
+    local column = arraySlot(tablePointer(archetype, "columns"), columnIndex)
+    assert(memory_read("int", column+12) == 6, "Clock column unavailable")
+    local slot = arraySlot(memory_read("uintptr", column), row)
+    assert(memory_read("int", slot+12) == 6, "Clock snapshot unavailable")
+    local address = memory_read("uintptr", slot)
+    local version = tableNumber(address, "version")
+    local snapshot = {baseHour=tableNumber(address, "baseHour"),
+        baseServerTime=tableNumber(address, "baseServerTime"),
+        secondsPerGameHour=tableNumber(address, "secondsPerGameHour"),
+        timeScale=tableNumber(address, "timeScale"), paused=tableBoolean(address, "paused"), version=version}
+    assert(finite(snapshot.baseHour) and finite(snapshot.baseServerTime)
+        and finite(snapshot.secondsPerGameHour) and finite(snapshot.timeScale), "Invalid clock numbers")
+    assert(tableNumber(address, "version") == version and memory_read("uintptr", slot) == address
+        and entityRecord(clock.index, clock.entity) == record
+        and tablePointer(record, "archetype") == archetype and tableNumber(record, "row") == row,
+        "Clock snapshot changed during read")
+    return snapshot
+end
+local function clockCandidates()
+    local registries, indices, seenIndices = {}, {}, {}
+    for _, key in ipairs({"__DeadRailsHUDProbe", "__DeadRailsNamesProbe", "__DeadRailsValuableProbe",
+        "__DeadRailsDayNightProbe", "__DeadRailsHUDSellProbe", "__DeadRailsShopECSProbe", "__DeadRailsECSProbe"}) do
+        local probe = env[key]
+        if type(probe) == "table" then
+            for _, entry in ipairs(probe) do
+                -- Ignore expired cached entries so a fresh probe can recover.
+                pcall(function()
+                    if type(entry) ~= "table" or not pointer(entry.addr) then return end
+                    local tag = memory_read("int", entry.addr+12)
+                    if type(entry.key) == "string" and hasStringKey(entry.addr, entry.key) then
+                        if tag == 3 and (entry.key == "WorldTimeState" or entry.key == "Valuable") then
+                            local component = memory_read("double", entry.addr)
+                            if validEntity(component) and component < 16777216 and pointer(entry.tbl)
+                                and entry.addr >= entry.tbl and (entry.addr-entry.tbl)%32 == 0 then
+                                local registry = registries[entry.tbl] or {}
+                                registry[entry.key], registries[entry.tbl] = component, registry
+                            end
+                        elseif tag == 6 and entry.key == "entity_index" then
+                            local index = memory_read("uintptr", entry.addr)
+                            if pointer(index) and not seenIndices[index] then
+                                indices[#indices+1], seenIndices[index] = index, true
+                            end
+                        end
+                    end
+                end)
+            end
+        end
+    end
+    local components, seenComponents = {}, {}
+    for registry, ids in pairs(registries) do
+        if ids.WorldTimeState and ids.Valuable and not seenComponents[ids.WorldTimeState] then
+            components[#components+1] = {id=ids.WorldTimeState, registry=registry}
+            seenComponents[ids.WorldTimeState] = true
+        end
+    end
+    return components, indices
+end
+local function findWorldClocks(components, indices)
+    assert(#components > 0, "WorldTimeState component discovery unavailable")
+    assert(#indices > 0, "World clock entity index unavailable")
+    local found, seen = {}, {}
+    for _, index in ipairs(indices) do
+        pcall(function()
+            local alive = tableNumber(index, "alive_count")
+            assert(alive >= 0 and alive == math.floor(alive) and alive <= 65536, "Invalid clock entity index")
+            local dense, sparse = tablePointer(index, "dense_array"), tablePointer(index, "sparse_array")
+            for i=1,alive do
+                if i%128 == 0 then
+                    task.wait()
+                    assert(state.running and env.DeadRailsHUDEnabled == true, "Clock discovery stopped")
+                end
+                -- Streaming can remove another entity while this scan yields.
+                -- Reject that row without abandoning the rest of the index.
+                pcall(function()
+                    local slot = arraySlot(dense, i)
+                    if memory_read("int", slot+12) == 3 then
+                        local entity = memory_read("double", slot)
+                        if validEntity(entity) then
+                            local sparseSlot = arraySlot(sparse, entity%16777216)
+                            if memory_read("int", sparseSlot+12) == 6 then
+                                local record = memory_read("uintptr", sparseSlot)
+                                local archetype = tablePointer(record, "archetype")
+                                for _, component in ipairs(components) do
+                                    if clockColumn(archetype, component.id) then
+                                        local clock = {index=index, entity=entity, component=component.id,
+                                            registry=component.registry}
+                                        if pcall(readClockSnapshot, clock) then
+                                            local key = tostring(index) .. ":" .. tostring(entity) .. ":" .. tostring(component.id)
+                                            if not seen[key] then found[#found+1], seen[key] = clock, true end
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end)
+            end
+        end)
+    end
+    return found
+end
+local function initializeClock()
+    -- Reuse verified discoveries across reruns. A fresh scan is shared with
+    -- item discovery and runs once only if no usable cached clock remains.
+    -- No loaded item or successful loot scan is required.
+    local function discover()
+        local components, indices = clockCandidates()
+        return findWorldClocks(components, indices)
+    end
+    local ok, found = pcall(discover)
+    assert(state.running and env.DeadRailsHUDEnabled == true, "Clock discovery stopped")
+    if (not ok or #found == 0) and not gcScanned then
+        scanSharedGC()
+        fieldCache, clockColumns = {}, {}
+        ok, found = pcall(discover)
+    end
+    assert(ok, tostring(found))
+    -- If several worlds exist, the world already validated against item entities
+    -- can disambiguate them; a lone clock works without any item sample.
+    if #found > 1 and state.ecs then
+        local matching = {}
+        for _, clock in ipairs(found) do
+            if clock.index == state.ecs.index then matching[#matching+1] = clock end
+        end
+        found = matching
+    end
+    assert(#found == 1, #found == 0 and "World clock not loaded" or "World clock is ambiguous")
+    state.clock = found[1]
+end
+local function countdownText(seconds)
+    local rounded = math.ceil(math.max(0, seconds))
+    local hours, minutes = math.floor(rounded/3600), math.floor(rounded/60)%60
+    if hours > 0 then return string.format("%02d:%02d:%02d", hours, minutes, rounded%60) end
+    return string.format("%02d:%02d", minutes, rounded%60)
+end
+local function updateClock()
+    local camera = ws:FindFirstChildOfClass("Camera")
+    local viewport = camera and camera.ViewportSize
+    local y = viewport and math.max(10, viewport.Y-130) or 60
+    timeLabel.Position, timeLabel.Visible = Vector2.new(44, y+75), true
+    if not state.clock then
+        if tick() < nextClockDiscovery then return end
+        nextClockDiscovery = tick()+2
+        initializeClock()
+    end
+    local snapshot = readClockSnapshot(state.clock)
+    local now = os.time() -- Matcha does not expose Workspace:GetServerTimeNow().
+    assert(finite(now), "Clock time unavailable")
+    local paused = snapshot.paused or snapshot.timeScale <= 0 or snapshot.secondsPerGameHour <= 0
+    local hour = snapshot.baseHour%24
+    if not paused then
+        hour = (hour+math.max(now-snapshot.baseServerTime, 0)/snapshot.secondsPerGameHour*snapshot.timeScale)%24
+    end
+    assert(finite(hour), "Invalid estimated clock hour")
+    local night = hour < 6 or hour >= 22
+    local remaining = not paused and ((night and (6-hour)%24 or 22-hour)
+        *snapshot.secondsPerGameHour/snapshot.timeScale) or nil
+    assert(paused or (finite(remaining) and remaining >= 0), "Invalid clock countdown")
+    local message = (night and "Day in: " or "Night in: ") .. (paused and "paused" or countdownText(remaining))
+    timeLabel.Text = message
+    state.timeMessage, state.timeError = message, nil
+    state.timeState = {hour=hour, night=night, remaining=remaining, paused=paused,
+        secondsPerGameHour=snapshot.secondsPerGameHour, timeScale=snapshot.timeScale,
+        version=snapshot.version, source="ECS.WorldTimeState + os.time"}
+end
+
 local nextScan = 0
 local function update()
     local arrowTargets = {}
     local enabled = env.DeadRailsHUDEnabled == true
     state.enabled = enabled
     bankLabel.Visible, itemLabel.Visible = enabled, enabled
-    oreLabel.Visible = enabled
+    oreLabel.Visible, timeLabel.Visible = enabled, enabled
     if not enabled then state.stop() return end
+    local camera = ws:FindFirstChildOfClass("Camera")
+    local viewport = camera and camera.ViewportSize
+    local y = viewport and math.max(10, viewport.Y - 130) or 60
+    bankLabel.Position = Vector2.new(44, y)
+    itemLabel.Position = Vector2.new(44, y + 25)
+    oreLabel.Position = Vector2.new(44, y + 50)
+    timeLabel.Position = Vector2.new(44, y + 75)
     if tick() >= nextScan then
         local bankOK, bankError = pcall(scanBanks)
         local oreOK, oreError = pcall(scanOres)
@@ -554,12 +784,6 @@ local function update()
         if not itemOK then state.items = {} end
         nextScan = tick() + 2
     end
-    local camera = ws:FindFirstChildOfClass("Camera")
-    local viewport = camera and camera.ViewportSize
-    local y = viewport and math.max(10, viewport.Y - 105) or 60
-    bankLabel.Position = Vector2.new(44, y)
-    itemLabel.Position = Vector2.new(44, y + 25)
-    oreLabel.Position = Vector2.new(44, y + 50)
     local lp = players.LocalPlayer
     local char = lp and lp.Character
     local root = char and char:FindFirstChild("HumanoidRootPart")
@@ -693,6 +917,14 @@ end)
 task.spawn(function()
     while state.running do
         if env.DeadRailsHUDEnabled ~= true then state.stop() break end
+        local clockOK, clockError = pcall(updateClock)
+        if not state.running then break end
+        if not clockOK then
+            state.clock, state.timeState = nil, nil
+            state.timeError, state.timeMessage = tostring(clockError), "Day/night: clock unavailable"
+            timeLabel.Text = state.timeMessage
+            nextClockDiscovery = tick()+2
+        end
         local ok, err = pcall(update)
         if not ok then
             hideArrows()
