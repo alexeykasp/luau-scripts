@@ -1,6 +1,6 @@
--- Dead Rails HUD for Matcha: bank code, most valuable loot, nearest mineable ore,
+-- Dead Rails HUD for Matcha: bank code, most valuable loot, nearest ore and bond,
 -- and a countdown to night during the day or the next day during the night.
--- Stop and remove all four lines: _G.DeadRailsHUDEnabled = false
+-- Stop and remove all five lines: _G.DeadRailsHUDEnabled = false
 -- Restart: run this script again; it enables the HUD automatically.
 -- Graphic arrows point relative to camera yaw; no direction text is appended.
 -- Loot names and prices are read from live ECS Name and Valuable on every update.
@@ -13,7 +13,7 @@ local previous = env.DeadRailsBankHUD
 if type(previous) == "table" and type(previous.stop) == "function" then
     pcall(previous.stop)
 end
-local state = { running = true, banks = {}, items = {}, ores = {}, updates = 0 }
+local state = { running = true, banks = {}, items = {}, ores = {}, bonds = {}, updates = 0 }
 local drawings, cleanupComplete = {}, false
 -- Install cleanup before publishing ownership or creating any graphics.
 state.stop = function()
@@ -39,7 +39,7 @@ local function active()
     return state.running and env.DeadRailsHUDEnabled == true and env.DeadRailsBankHUD == state
 end
 local ws, players
-local bankLabel, itemLabel, oreLabel, timeLabel
+local bankLabel, itemLabel, oreLabel, bondLabel, timeLabel
 local arrows = {}
 state.arrows = arrows
 local function newDrawing(kind)
@@ -62,11 +62,12 @@ end
 local function layoutLabels()
     local camera = ws:FindFirstChildOfClass("Camera")
     local viewport = camera and camera.ViewportSize
-    local y = viewport and math.max(10, viewport.Y-130) or 60
+    local y = viewport and math.max(10, viewport.Y-155) or 60
     bankLabel.Position = Vector2.new(44, y)
     itemLabel.Position = Vector2.new(44, y+25)
     oreLabel.Position = Vector2.new(44, y+50)
-    timeLabel.Position = Vector2.new(44, y+75)
+    bondLabel.Position = Vector2.new(44, y+75)
+    timeLabel.Position = Vector2.new(44, y+100)
     return camera, y
 end
 local function makeArrow(color)
@@ -85,12 +86,14 @@ local setupOK, setupError = pcall(function()
     bankLabel = makeLabel("Bank code: loading...", Color3.fromRGB(255, 220, 70))
     itemLabel = makeLabel("Best item: loading...", Color3.fromRGB(100, 240, 170))
     oreLabel = makeLabel("Nearest ore: loading...", Color3.fromRGB(100, 190, 255))
+    bondLabel = makeLabel("Nearest bond: loading...", Color3.fromRGB(255, 180, 90))
     timeLabel = makeLabel("Day/night: loading clock...", Color3.fromRGB(220, 180, 255))
     state.label, state.itemLabel, state.oreLabel = bankLabel, itemLabel, oreLabel
-    state.timeLabel = timeLabel
-    -- Show all four fixed rows before clock or item discovery can block.
+    state.bondLabel, state.timeLabel = bondLabel, timeLabel
+    -- Show all five fixed rows before clock or item discovery can block.
     layoutLabels()
     bankLabel.Visible, itemLabel.Visible, oreLabel.Visible, timeLabel.Visible = true, true, true, true
+    bondLabel.Visible = true
     arrows.bank = makeArrow(Color3.fromRGB(255, 220, 70))
     arrows.item = makeArrow(Color3.fromRGB(100, 240, 170))
     arrows.ore = makeArrow(Color3.fromRGB(100, 190, 255))
@@ -653,6 +656,88 @@ local function readItemName(ecs, entity, record, archetype, columnIndex, row)
         "ECS name storage changed")
     return name
 end
+-- Bonds are collectable actions, independent of loot price and sell/drag flags.
+-- The client's bond definition identifies them with the exact ECS Name "Bond".
+local bondNameColumns = {}
+local function readBondName(model)
+    local ecs = state.ecs
+    assert(ecs and ecs.name, "ECS.Name component ID unavailable")
+    local entity = model:GetAttribute("entity_client")
+    local record = entityRecord(ecs.index, entity)
+    local archetype = tablePointer(record, "archetype")
+    local row = tableNumber(record, "row")
+    validateItemRow(model, ecs, entity, record, archetype, row)
+    local types = tablePointer(archetype, "types")
+    local size = memory_read("int", types+8)
+    assert(size > 0 and size <= 512, "Invalid ECS type list")
+    local data = memory_read("uintptr", types+0x18)
+    assert(pointer(data), "ECS type list unavailable")
+    local cached = bondNameColumns[archetype]
+    if not cached or cached.types ~= types or cached.size ~= size
+        or cached.data ~= data or cached.component ~= ecs.name then
+        cached = {types=types, size=size, data=data, component=ecs.name}
+        for i=1,size do
+            local node = arraySlot(types, i)
+            local tag = memory_read("int", node+12)
+            if tag ~= 0 then
+                assert(tag == 3, "Invalid ECS component type")
+                if memory_read("double", node) == ecs.name then cached.column=i end
+            end
+        end
+        bondNameColumns[archetype] = cached
+    end
+    validateItemTypes(archetype, types, size, data)
+    local name
+    if cached.column then name = readItemName(ecs, entity, record, archetype, cached.column, row) end
+    validateItemTypes(archetype, types, size, data)
+    validateItemRow(model, ecs, entity, record, archetype, row)
+    return name
+end
+local function readBondTarget(bond)
+    local model = bond.model
+    local parent = model.Parent
+    if model.Address ~= bond.address or model.ClassName ~= "Model"
+        or not parent or parent.Address ~= bond.parentAddress or model.Name ~= bond.key
+        or model:GetAttribute("entity_client") ~= bond.entity then return nil end
+    if readBondName(model) ~= "Bond" then return nil end
+    local part = getPart(model)
+    if not part or not part:IsDescendantOf(model) then return nil end
+    local position = part.Position
+    assert(physicalVector(position), "Bond position unavailable")
+    -- Collection/streaming may replace either the model or its part during a read.
+    parent = model.Parent
+    if not parent or parent.Address ~= bond.parentAddress or model.Address ~= bond.address
+        or model.Name ~= bond.key or model:GetAttribute("entity_client") ~= bond.entity
+        or not part:IsDescendantOf(model) then return nil end
+    return position
+end
+local function scanBonds()
+    state.bondWarning, state.bondDetail, state.bondReadErrors = nil, nil, 0
+    state.bonds = {}
+    ensureECS()
+    assert(state.ecs and state.ecs.name, "ECS.Name component ID unavailable")
+    local result = {}
+    for _, folder in ipairs(itemRoots()) do
+        local parentAddress = folder.Address
+        for _, model in ipairs(folder:GetChildren()) do
+            local ok, err = pcall(function()
+                if model.ClassName ~= "Model" then return end
+                local entity = model:GetAttribute("entity_client")
+                if not validEntity(entity) then return end
+                local bond = {model=model, address=model.Address, parentAddress=parentAddress,
+                    key=model.Name, entity=entity}
+                if readBondTarget(bond) then result[#result+1]=bond end
+            end)
+            if not ok then
+                state.bondReadErrors = state.bondReadErrors+1
+                state.bondDetail = tostring(err)
+                requestECSValidation()
+            end
+        end
+    end
+    state.bonds = result
+    state.bondWarning = state.bondReadErrors > 0 and "Bond read(s) unavailable" or nil
+end
 local function itemName(model, ecs, entity, record, archetype, cached, row)
     local ok, name = pcall(readItemName, ecs, entity, record, archetype, cached.name, row)
     if ok then return name, "ECS.Name" end
@@ -790,7 +875,7 @@ local function scanTrains()
     for _, train in ipairs(state.trains or {}) do
         if train.modelAddress then previous[train.modelAddress] = train end
     end
-    state.trainBoundsApproximate, state.trainWarning = false, nil
+    state.trainBoundsApproximate, state.trainBoundsUnavailable, state.trainWarning = false, false, nil
     for _, model in ipairs(ws:GetChildren()) do
         local required = model:FindFirstChild("RequiredComponents")
         local base = required and required:FindFirstChild("Base")
@@ -873,6 +958,7 @@ local function scanTrains()
                 state.trainBoundsApproximate = true
                 state.trainWarning = "Moving train: enlarged exclusion area"
             elseif current.unavailable then
+                state.trainBoundsUnavailable = true
                 state.trainWarning = "Train bounds unavailable"
             end
         end
@@ -1210,8 +1296,8 @@ local function updateClock()
     assert(active(), "Clock discovery stopped")
     local camera = ws:FindFirstChildOfClass("Camera")
     local viewport = camera and camera.ViewportSize
-    local y = viewport and math.max(10, viewport.Y-130) or 60
-    timeLabel.Position, timeLabel.Visible = Vector2.new(44, y+75), true
+    local y = viewport and math.max(10, viewport.Y-155) or 60
+    timeLabel.Position, timeLabel.Visible = Vector2.new(44, y+100), true
     if not state.clock then
         if tick() < nextClockDiscovery then return end
         nextClockDiscovery = tick()+2
@@ -1245,7 +1331,7 @@ local function update()
     local enabled = active()
     state.enabled = enabled
     bankLabel.Visible, itemLabel.Visible = enabled, enabled
-    oreLabel.Visible, timeLabel.Visible = enabled, enabled
+    oreLabel.Visible, bondLabel.Visible, timeLabel.Visible = enabled, enabled, enabled
     if not enabled then state.stop() return end
     local camera, y = layoutLabels()
     if tick() >= nextScan then
@@ -1257,6 +1343,9 @@ local function update()
         state.trainError = not trainOK and tostring(trainError) or nil
         local itemOK, itemError = false, "Train bounds unavailable"
         if trainOK then itemOK, itemError = pcall(scanItems) end
+        local bondOK, bondError = pcall(scanBonds)
+        state.bondError = not bondOK and tostring(bondError) or nil
+        if not bondOK then state.bonds={} state.bondDetail=state.bondError end
         if not active() then state.stop() return end
         if not bankOK then
             state.bankError, state.bankDetail = tostring(bankError), tostring(bankError)
@@ -1273,11 +1362,14 @@ local function update()
     local bankText = state.bankError and "Bank code: scan unavailable" or "Bank code: no bank loaded"
     local itemText = "Best item: none loaded"
     local oreText = state.oreError and "Nearest ore: scan unavailable" or "Nearest ore: none loaded"
-    local unavailable = state.trainError or state.itemError or state.physicsWarning or state.ecsWarning
+    local bondText = state.bondError and "Nearest bond: scan unavailable" or "Nearest bond: none loaded"
+    local unavailable = state.trainError or state.trainBoundsUnavailable or state.itemError
+    local partialFailure = state.physicsWarning or state.ecsWarning
     if unavailable then itemText = "Best item: item scan unavailable" end
     state.bestItem = nil
     state.nearestBank = nil
     state.nearestOre = nil
+    state.nearestBond = nil
     if root then
         local origin = root.Position
         local nearest, bankDistance = nil, math.huge
@@ -1314,6 +1406,35 @@ local function update()
             arrowTargets.ore = orePosition
             state.nearestOre = {name=nearestOre.name, distance=oreDistance, position=orePosition}
         end
+        if not state.bondError then
+            local nearestBond, bondDistance, bondPosition = nil, math.huge, nil
+            local liveBondErrors = 0
+            for _, bond in ipairs(state.bonds) do
+                local ok, position = pcall(readBondTarget, bond)
+                if not ok then
+                    liveBondErrors = liveBondErrors+1
+                    state.bondDetail = tostring(position)
+                    requestECSValidation()
+                elseif position then
+                    local distance = (position-origin).Magnitude
+                    if finite(distance) and distance >= 0 and distance < bondDistance then
+                        nearestBond, bondDistance, bondPosition = bond, distance, position
+                    end
+                end
+            end
+            if liveBondErrors > 0 then
+                state.bondWarning = "Bond read(s) unavailable"
+                state.bondReadErrors = (state.bondReadErrors or 0)+liveBondErrors
+            end
+            if liveBondErrors > 0 and not nearestBond then
+                bondText = "Nearest bond: scan unavailable"
+            elseif nearestBond then
+                bondText = string.format("Nearest bond: %.0f studs", bondDistance)
+                state.nearestBond = {entity=nearestBond.entity, distance=bondDistance, position=bondPosition}
+            elseif state.bondWarning then
+                bondText = "Nearest bond: scan unavailable"
+            end
+        end
         local best, bestValue, itemDistance, itemPosition = nil, -1, math.huge, nil
         for _, item in ipairs(not unavailable and state.items or {}) do
             local ok, distance, position, value, name, nameSource, nameDetail = pcall(function()
@@ -1338,7 +1459,7 @@ local function update()
                     currentName, currentNameSource, currentNameDetail
             end)
             if not ok then
-                unavailable=true
+                partialFailure=true
                 state.ecsDetail=tostring(distance)
                 requestECSValidation()
             end
@@ -1359,15 +1480,19 @@ local function update()
             state.bestItem = {name=best.name, key=best.key, value=bestValue, entity=best.entity,
                 valueSource=best.valueSource, nameSource=best.nameSource, nameDetail=best.nameDetail,
                 distance=itemDistance, position=itemPosition}
+        elseif partialFailure then
+            itemText = "Best item: item scan unavailable"
         end
     else
         bankText, itemText = "Bank code: waiting for character", "Best item: waiting for character"
-        oreText = "Nearest ore: waiting for character"
+        oreText, bondText = "Nearest ore: waiting for character", "Nearest bond: waiting for character"
     end
     bankLabel.Text, itemLabel.Text = bankText, itemText
     oreLabel.Text = oreText
+    bondLabel.Text = bondText
     state.message, state.itemMessage = bankText, itemText
     state.oreMessage = oreText
+    state.bondMessage = bondText
     state.arrowTargets, state.arrowY = arrowTargets, y
     state.updates = state.updates + 1
 end
@@ -1444,7 +1569,7 @@ task.spawn(function()
             state.directions = {}
             if state.error ~= tostring(err) then warn(err) end
             bankLabel.Text, itemLabel.Text = "Bank code: updating...", "Best item: updating..."
-            oreLabel.Text = "Nearest ore: updating..."
+            oreLabel.Text, bondLabel.Text = "Nearest ore: updating...", "Nearest bond: updating..."
             nextScan = 0
         end
         state.error = not ok and tostring(err) or nil
