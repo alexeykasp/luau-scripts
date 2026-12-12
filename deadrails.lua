@@ -290,7 +290,7 @@ local function tableField(address, key)
     assert(pointer(address) and memory_read("byte", address+1) == 6, "Invalid ECS table")
     local cached = fieldCache[address]
     if cached and cached[key] then return cached[key] end
-    local log = memory_read("byte", address+3)
+    local log = memory_read("byte", address+4)
     assert(log >= 0 and log <= 8, "Unexpected ECS hash size")
     local nodes = memory_read("uintptr", address+0x10)
     assert(pointer(nodes), "ECS hash unavailable")
