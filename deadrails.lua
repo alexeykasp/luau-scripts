@@ -13,6 +13,9 @@ if env.DeadRailsBankHUD then env.DeadRailsBankHUD.stop() end
 env.DeadRailsHUDEnabled = true
 local state = { running = true, banks = {}, items = {}, ores = {}, updates = 0 }
 env.DeadRailsBankHUD = state
+local function active()
+    return state.running and env.DeadRailsHUDEnabled == true and env.DeadRailsBankHUD == state
+end
 local ws = game:GetService("Workspace")
 local players = game:GetService("Players")
 local function makeLabel(text, color)
@@ -27,12 +30,25 @@ local function makeLabel(text, color)
     label.Visible = false
     return label
 end
-local bankLabel = makeLabel("Bank code: searching...", Color3.fromRGB(255, 220, 70))
-local itemLabel = makeLabel("Best item: searching...", Color3.fromRGB(100, 240, 170))
-local oreLabel = makeLabel("Nearest ore: searching...", Color3.fromRGB(100, 190, 255))
-local timeLabel = makeLabel("Day/night: waiting for clock", Color3.fromRGB(220, 180, 255))
+local bankLabel = makeLabel("Bank code: loading...", Color3.fromRGB(255, 220, 70))
+local itemLabel = makeLabel("Best item: loading...", Color3.fromRGB(100, 240, 170))
+local oreLabel = makeLabel("Nearest ore: loading...", Color3.fromRGB(100, 190, 255))
+local timeLabel = makeLabel("Day/night: loading clock...", Color3.fromRGB(220, 180, 255))
 state.label, state.itemLabel, state.oreLabel = bankLabel, itemLabel, oreLabel
 state.timeLabel = timeLabel
+local function layoutLabels()
+    local camera = ws:FindFirstChildOfClass("Camera")
+    local viewport = camera and camera.ViewportSize
+    local y = viewport and math.max(10, viewport.Y-130) or 60
+    bankLabel.Position = Vector2.new(44, y)
+    itemLabel.Position = Vector2.new(44, y+25)
+    oreLabel.Position = Vector2.new(44, y+50)
+    timeLabel.Position = Vector2.new(44, y+75)
+    return camera, y
+end
+-- Show all four fixed rows before clock or item discovery can block.
+layoutLabels()
+bankLabel.Visible, itemLabel.Visible, oreLabel.Visible, timeLabel.Visible = true, true, true, true
 local function makeArrow(color)
     local arrow = {}
     for i=1,3 do
@@ -237,9 +253,23 @@ local function entityRecord(entityIndex, entity)
 end
 local function scanSharedGC()
     if gcScanned then return end
+    assert(active(), "HUD discovery stopped")
     gcScanned = true
+    state.discoveryStatus, state.discoveryStartedAt, state.discoveryElapsed = "scanning", tick(), nil
+    state.timeMessage = "Day/night: first memory scan..."
+    timeLabel.Text = state.timeMessage
+    print("DeadRailsBankHUD: first memory scan started")
+    task.wait() -- Let the loading rows render before the synchronous scan.
+    assert(active(), "HUD discovery stopped")
     local ok, probe = pcall(getgc, {"ShopProperty", "Draggable", "Sellable", "Valuable", "Name",
         "WorldTimeState", "entity_index"})
+    assert(active(), "HUD discovery stopped")
+    state.discoveryElapsed = tick()-state.discoveryStartedAt
+    state.discoveryStatus = ok and type(probe) == "table" and "complete" or "unavailable"
+    state.timeMessage = "Day/night: loading clock..."
+    timeLabel.Text = state.timeMessage
+    print(string.format("DeadRailsBankHUD: first memory scan %s in %.1fs",
+        state.discoveryStatus, state.discoveryElapsed))
     if ok and type(probe) == "table" then
         env.__DeadRailsHUDProbe = probe
     else
@@ -319,6 +349,7 @@ local function initializeECS()
             state.nameRegistryDetail = state.discoveryDetail
         end
     end
+    assert(active(), "HUD discovery stopped")
     assert(ecs, "Replicated ECS state unavailable")
     state.ecs = ecs
     state.valueSource = "ECS.Valuable"
@@ -657,7 +688,7 @@ local function findWorldClocks(components, indices)
             for i=1,alive do
                 if i%128 == 0 then
                     task.wait()
-                    assert(state.running and env.DeadRailsHUDEnabled == true, "Clock discovery stopped")
+                    assert(active(), "Clock discovery stopped")
                 end
                 -- Streaming can remove another entity while this scan yields.
                 -- Reject that row without abandoning the rest of the index.
@@ -698,12 +729,13 @@ local function initializeClock()
         return findWorldClocks(components, indices)
     end
     local ok, found = pcall(discover)
-    assert(state.running and env.DeadRailsHUDEnabled == true, "Clock discovery stopped")
+    assert(active(), "Clock discovery stopped")
     if (not ok or #found == 0) and not gcScanned then
         scanSharedGC()
         fieldCache, clockColumns = {}, {}
         ok, found = pcall(discover)
     end
+    assert(active(), "Clock discovery stopped")
     assert(ok, tostring(found))
     -- If several worlds exist, the world already validated against item entities
     -- can disambiguate them; a lone clock works without any item sample.
@@ -732,6 +764,7 @@ local function updateClock()
         if tick() < nextClockDiscovery then return end
         nextClockDiscovery = tick()+2
         initializeClock()
+        assert(active(), "Clock discovery stopped")
     end
     local snapshot = readClockSnapshot(state.clock)
     local now = os.time() -- Matcha does not expose Workspace:GetServerTimeNow().
@@ -757,18 +790,12 @@ end
 local nextScan = 0
 local function update()
     local arrowTargets = {}
-    local enabled = env.DeadRailsHUDEnabled == true
+    local enabled = active()
     state.enabled = enabled
     bankLabel.Visible, itemLabel.Visible = enabled, enabled
     oreLabel.Visible, timeLabel.Visible = enabled, enabled
     if not enabled then state.stop() return end
-    local camera = ws:FindFirstChildOfClass("Camera")
-    local viewport = camera and camera.ViewportSize
-    local y = viewport and math.max(10, viewport.Y - 130) or 60
-    bankLabel.Position = Vector2.new(44, y)
-    itemLabel.Position = Vector2.new(44, y + 25)
-    oreLabel.Position = Vector2.new(44, y + 50)
-    timeLabel.Position = Vector2.new(44, y + 75)
+    local camera, y = layoutLabels()
     if tick() >= nextScan then
         local bankOK, bankError = pcall(scanBanks)
         local oreOK, oreError = pcall(scanOres)
@@ -778,6 +805,7 @@ local function update()
         state.trainError = not trainOK and tostring(trainError) or nil
         local itemOK, itemError = false, "Train bounds unavailable"
         if trainOK then itemOK, itemError = pcall(scanItems) end
+        if not active() then state.stop() return end
         state.bankError = not bankOK and tostring(bankError) or nil
         state.itemError = not itemOK and tostring(itemError) or nil
         if not bankOK then state.banks = {} end
@@ -889,7 +917,7 @@ end
 local arrowRows = {bank=0, item=25, ore=50}
 state.renderConnection = game:GetService("RunService").RenderStepped:Connect(function()
     if not state.running then return end
-    if env.DeadRailsHUDEnabled ~= true then state.stop() return end
+    if not active() then state.stop() return end
     local ok, err = pcall(function()
         local camera, root = state.camera, state.root
         if not camera or not root then hideArrows() state.directions={} return end
@@ -916,9 +944,9 @@ end)
 
 task.spawn(function()
     while state.running do
-        if env.DeadRailsHUDEnabled ~= true then state.stop() break end
+        if not active() then state.stop() break end
         local clockOK, clockError = pcall(updateClock)
-        if not state.running then break end
+        if not active() then state.stop() break end
         if not clockOK then
             state.clock, state.timeState = nil, nil
             state.timeError, state.timeMessage = tostring(clockError), "Day/night: clock unavailable"
@@ -926,6 +954,7 @@ task.spawn(function()
             nextClockDiscovery = tick()+2
         end
         local ok, err = pcall(update)
+        if not active() then state.stop() break end
         if not ok then
             hideArrows()
             state.arrowTargets = {}
