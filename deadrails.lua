@@ -1,14 +1,13 @@
 -- Dead Rails HUD for Matcha: bank code, most valuable loot, nearest mineable ore.
 -- Stop and remove all three lines: _G.DeadRailsHUDEnabled = false
--- Restart: set it to true, then run this script again.
+-- Restart: run this script again; it enables the HUD automatically.
 -- Graphic arrows point relative to camera yaw; no direction text is appended.
 -- Values below were read from the game's Valuable components.
 -- ShopProperty, Draggable and Sellable are checked in the replicated ECS using read-only
 -- memory access. Unpaid shop stock and objects inside train bounds are skipped.
 local env = _G
 if env.DeadRailsBankHUD then env.DeadRailsBankHUD.stop() end
-if env.DeadRailsHUDEnabled == nil then env.DeadRailsHUDEnabled = true end
-if env.DeadRailsHUDEnabled ~= true then return end
+env.DeadRailsHUDEnabled = true
 local state = { running = true, banks = {}, items = {}, ores = {}, updates = 0 }
 env.DeadRailsBankHUD = state
 local ws = game:GetService("Workspace")
