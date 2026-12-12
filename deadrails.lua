@@ -527,7 +527,9 @@ local function initializeECS(recovering, samples)
         return probes
     end
     local ecs = inspect(cachedProbes())
-    if (not ecs or not ecs.name) and not gcScanned then
+    -- gcScanned means attempted, including an initial search still owned by the clock
+    -- worker. Join that in-flight result before treating an empty cache as unavailable.
+    if (not ecs or not ecs.name) and (not gcScanned or gcBusy) then
         scanSharedGC()
         samples = ecsSamples()
         assert(#samples > 0, "No replicated ECS sample loaded")
