@@ -2,8 +2,9 @@
 -- Stop and remove all three lines: _G.DeadRailsHUDEnabled = false
 -- Restart: run this script again; it enables the HUD automatically.
 -- Graphic arrows point relative to camera yaw; no direction text is appended.
--- Loot prices are read from live ECS Valuable on every update; dead NPCs without
--- that component retain their replicated Value attribute as a dynamic fallback.
+-- Loot names and prices are read from live ECS Name and Valuable on every update.
+-- Names fall back to EntityName, then the raw model name if client Name is unavailable.
+-- Dead NPCs without Valuable retain their replicated Value attribute as a dynamic fallback.
 -- ShopProperty, Draggable and Sellable are checked in the replicated ECS using read-only
 -- memory access. Unpaid shop stock and objects inside train bounds are skipped.
 local env = _G
@@ -13,127 +14,6 @@ local state = { running = true, banks = {}, items = {}, ores = {}, updates = 0 }
 env.DeadRailsBankHUD = state
 local ws = game:GetService("Workspace")
 local players = game:GetService("Players")
--- Friendly names only; these never determine eligibility or prices.
-local itemNames = {
-    ["ammo_arrow"] = "Arrows",
-    ["ammo_ballista_bolts"] = "Ballista Bolts",
-    ["ammo_cannon_balls"] = "Cannon Balls",
-    ["ammo_heavy"] = "Heavy Ammo",
-    ["ammo_light"] = "Light Ammo",
-    ["ammo_medium"] = "Medium Ammo",
-    ["ammo_shells"] = "Shotgun Shells",
-    ["armor_chestplate"] = "Chestplate",
-    ["armor_helmet"] = "Helmet",
-    ["armor_pauldron_left"] = "Left Pauldron",
-    ["armor_pauldron_right"] = "Right Pauldron",
-    ["ballista"] = "Ballista",
-    ["bandage"] = "Bandage",
-    ["banjo"] = "Banjo",
-    ["barbed_wire"] = "Barbed Wire",
-    ["barbell"] = "Barbell",
-    ["barrel"] = "Barrel",
-    ["bear_trap"] = "Bear Trap",
-    ["blunderbuss"] = "Blunderbuss",
-    ["bolt_action_rifle"] = "Bolt Action Rifle",
-    ["bone_meal"] = "Bone Meal",
-    ["bones"] = "Bones",
-    ["book"] = "Book",
-    ["boxing_gloves"] = "Boxing Gloves",
-    ["brain_jar"] = "Brain in a Jar",
-    ["bucket"] = "Bucket",
-    ["camera"] = "Camera",
-    ["campfire"] = "Campfire",
-    ["cannon"] = "Cannon",
-    ["canteen"] = "Canteen",
-    ["cavalry_sword"] = "Cavalry Sword",
-    ["chair"] = "Chair",
-    ["coal"] = "Coal",
-    ["cooked_turkey"] = "Cooked Turkey",
-    ["corpse"] = "Corpse",
-    ["crate_sheet_metal"] = "Sheet Metal Crate",
-    ["crossbow"] = "Crossbow",
-    ["crucifix"] = "Crucifix",
-    ["dumbbell"] = "Dumbbell",
-    ["dynamite"] = "Dynamite",
-    ["electrocutioner"] = "Electrocutioner",
-    ["elephant_rifle"] = "Elephant Rifle",
-    ["excalibur"] = "Excalibur",
-    ["firework_gun"] = "Firework Gun",
-    ["flamethrower"] = "Flamethrower",
-    ["flintlock"] = "Flintlock",
-    ["glass_bottle"] = "Glass Bottle",
-    ["gold_bar"] = "Gold Bar",
-    ["gold_cup"] = "Gold Cup",
-    ["gold_nugget"] = "Gold Nugget",
-    ["gold_painting"] = "Gold Painting",
-    ["gold_plate"] = "Gold Plate",
-    ["gold_pocket_watch"] = "Gold Pocket Watch",
-    ["gold_statue"] = "Gold Statue",
-    ["gold_trophy"] = "Gold Trophy",
-    ["gunpowder_barrel"] = "Gunpowder Barrel",
-    ["holy_hand_grenade"] = "Holy Hand Grenade",
-    ["holy_water"] = "Holy Water",
-    ["horse_cart"] = "Horse Cart",
-    ["horse_feed"] = "Horse Feed",
-    ["horse_whistle"] = "Horse Whistle",
-    ["horseshoes"] = "Horseshoes",
-    ["jade_sword"] = "Jade Sword",
-    ["kettlebell_flat"] = "Flat kettlebell",
-    ["kettlebell_round"] = "Round kettlebell",
-    ["landmine"] = "Landmine",
-    ["lantern"] = "Lantern",
-    ["lightning_rod"] = "Lightning Rod",
-    ["lincolns_ghosts_top_hat"] = "Lincoln's Ghost's Top Hat",
-    ["lincolns_top_hat"] = "Lincoln's Top Hat",
-    ["longinus_spear"] = "Spear of Longinus",
-    ["mauser"] = "Mauser",
-    ["maxim_gun"] = "Maxim Gun",
-    ["mining_helmet"] = "Mining Helmet",
-    ["molotov"] = "Molotov",
-    ["navy_revolver"] = "Navy Revolver",
-    ["occult_currency"] = "Occult Currency",
-    ["occult_dagger"] = "Occult Dagger",
-    ["occult_hex_stones"] = "Hex Stones",
-    ["pickaxe"] = "Pickaxe",
-    ["ray_pistol"] = "Ray Pistol",
-    ["ray_rifle"] = "Ray Rifle",
-    ["revolver"] = "Revolver",
-    ["revolver_rifle"] = "Revolver Rifle",
-    ["rifle"] = "Rifle",
-    ["ritual_ash"] = "Ritual Ash",
-    ["rope"] = "Rope",
-    ["saddle"] = "Saddle",
-    ["sand_painting"] = "Sand Buried Painting",
-    ["sand_pocket_watch"] = "Sand Buried Pocket Watch",
-    ["sawed_off_shotgun"] = "Sawed-Off Shotgun",
-    ["sheet_metal"] = "Sheet Metal",
-    ["shotgun"] = "Shotgun",
-    ["silver_bar"] = "Silver Bar",
-    ["silver_cup"] = "Silver Cup",
-    ["silver_nugget"] = "Silver Nugget",
-    ["silver_painting"] = "Silver Painting",
-    ["silver_plate"] = "Silver Plate",
-    ["silver_pocket_watch"] = "Silver Pocket Watch",
-    ["silver_statue"] = "Silver Statue",
-    ["silver_trophy"] = "Silver Trophy",
-    ["skeleton_grenade"] = "Skeleton Grenade",
-    ["snake_oil"] = "Snake Oil",
-    ["spear"] = "Spear",
-    ["stone_statue"] = "Stone Statue",
-    ["strange_mask"] = "Strange Mask",
-    ["teapot"] = "Teapot",
-    ["tesla_cannon"] = "Tesla Cannon",
-    ["thompson"] = "Thompson",
-    ["tomahawk"] = "Tomahawk",
-    ["torch"] = "Torch",
-    ["vampire_knife"] = "Vampire Knife",
-    ["vase_1"] = "Vase",
-    ["vase_2"] = "Vase",
-    ["wheel"] = "Wheel",
-    ["wood_club"] = "Wooden club",
-    ["wood_painting"] = "Wooden Painting",
-}
-
 local function makeLabel(text, color)
     local label = Drawing.new("Text")
     label.Text = text
@@ -259,16 +139,6 @@ end
 local function validEntity(entity)
     return type(entity) == "number" and entity > 0 and entity < math.huge and entity == math.floor(entity)
 end
-local function itemName(model, corpse)
-    local name = model:GetAttribute("EntityName")
-    if type(name) ~= "string" or name == "" then
-        name = itemNames[model.Name] or (model.Name:gsub("_", " "):gsub("(%l)(%u)", "%1 %2")
-            :gsub("(%a)([%w']*)", function(first, rest) return first:upper() .. rest end))
-    end
-    return corpse and (name .. " corpse") or name
-end
-
-
 -- Physical layout validated against live Position, Size and CanCollide.
 local PHYSICS_POINTER, PHYSICS_FLAGS = 0x178, 0x1BE
 local function readPhysicalStateUnsafe(part)
@@ -377,48 +247,105 @@ local function initializeECS()
     end
     assert(#samples > 0, "No replicated ECS sample loaded")
     local function inspect(probes)
-        local shop, draggable, sellable, valuable, indices = nil, nil, nil, nil, {}
+        local registries, indices = {}, {}
         for _, probe in ipairs(probes) do
             for _, entry in ipairs(probe) do
                 local tag = memory_read("int", entry.addr+12)
                 if type(entry.key) ~= "string" or not hasStringKey(entry.addr, entry.key) then
                     -- Heap scanners also report incidental matches; verify each key.
                 elseif tag == 3 and (entry.key == "ShopProperty" or entry.key == "Draggable"
-                    or entry.key == "Sellable" or entry.key == "Valuable") then
-                    local id = memory_read("double", entry.addr)
-                    if id > 0 and id < 16777216 and id == math.floor(id) then
-                        if entry.key == "ShopProperty" then shop=id
-                        elseif entry.key == "Sellable" then sellable=id
-                        elseif entry.key == "Valuable" then valuable=id else draggable=id end
+                    or entry.key == "Sellable" or entry.key == "Valuable" or entry.key == "Name") then
+                    local id, nodes = memory_read("double", entry.addr), entry.tbl
+                    if id > 0 and id < 16777216 and id == math.floor(id)
+                        and pointer(nodes) and entry.addr >= nodes and (entry.addr-nodes)%32 == 0 then
+                        -- Name is jecs.Name in the same component registry as Valuable;
+                        -- an unrelated numeric field named Name must never supply its ID.
+                        local registry = registries[nodes] or {}
+                        registry[entry.key], registries[nodes] = id, registry
                     end
                 elseif tag == 6 and entry.key == "entity_index" then
                     indices[#indices+1] = memory_read("uintptr", entry.addr)
                 end
             end
         end
-        if not shop or not draggable or not sellable or not valuable then return nil end
-        for _, entityIndex in ipairs(indices) do
-            local ok = pcall(function()
-                for _, id in ipairs(samples) do entityRecord(entityIndex, id) end
-            end)
-            if ok then return {index=entityIndex, shop=shop, draggable=draggable, sellable=sellable, valuable=valuable} end
+        local withoutName
+        for nodes, registry in pairs(registries) do
+            if registry.ShopProperty and registry.Draggable and registry.Sellable and registry.Valuable then
+                for _, entityIndex in ipairs(indices) do
+                    local ok = pcall(function()
+                        for _, id in ipairs(samples) do entityRecord(entityIndex, id) end
+                    end)
+                    if ok then
+                        local ecs = {index=entityIndex, registry=nodes, shop=registry.ShopProperty,
+                            draggable=registry.Draggable, sellable=registry.Sellable,
+                            valuable=registry.Valuable, name=registry.Name}
+                        if ecs.name then return ecs end
+                        withoutName = withoutName or ecs
+                    end
+                end
+            end
         end
+        return withoutName
     end
     local probes = {}
     for _, key in ipairs({"__DeadRailsHUDSellProbe", "__DeadRailsHUDProbe", "__DeadRailsShopECSProbe",
-        "__DeadRailsECSProbe", "__DeadRailsValuableProbe"}) do
+        "__DeadRailsECSProbe", "__DeadRailsValuableProbe", "__DeadRailsNamesProbe"}) do
         if type(env[key]) == "table" then probes[#probes+1]=env[key] end
     end
     local ecs = inspect(probes)
-    if not ecs and not gcScanned then
+    if (not ecs or not ecs.name) and not gcScanned then
         gcScanned = true
-        env.__DeadRailsHUDProbe = getgc({"ShopProperty", "Draggable", "Sellable", "Valuable", "entity_index"})
-        fieldCache = {}
-        ecs = inspect({env.__DeadRailsHUDProbe})
+        local ok, probe = pcall(getgc, {"ShopProperty", "Draggable", "Sellable", "Valuable", "Name", "entity_index"})
+        if ok and type(probe) == "table" then
+            env.__DeadRailsHUDProbe = probe
+            probes[#probes+1] = probe
+            fieldCache = {}
+            ecs = inspect(probes) or ecs
+        else
+            state.nameRegistryDetail = "Name component discovery unavailable: " .. tostring(probe)
+        end
     end
     assert(ecs, "Replicated ECS state unavailable")
     state.ecs = ecs
     state.valueSource = "ECS.Valuable"
+    if not ecs.name then
+        state.nameRegistryDetail = state.nameRegistryDetail or "ECS.Name component ID unavailable"
+    end
+end
+
+-- Interactable.setObjectInformation assigns world:get(entity, components.Name)
+-- directly to TitleLabel.Text. Read that same string from the current ECS row.
+local function readItemName(ecs, entity, record, archetype, columnIndex, row)
+    assert(ecs.name, "ECS.Name component ID unavailable")
+    assert(columnIndex, "ECS.Name component missing")
+    local column = arraySlot(tablePointer(archetype, "columns"), columnIndex)
+    assert(memory_read("int", column+12) == 6, "Name column unavailable")
+    local slot = arraySlot(memory_read("uintptr", column), row)
+    assert(memory_read("int", slot+12) == 5, "Name component is not a string")
+    local address = memory_read("uintptr", slot)
+    assert(pointer(address) and memory_read("byte", address+1) == 5, "Name string unavailable")
+    local length = memory_read("int", address+20)
+    assert(length >= 1 and length <= 4096, "Name string length invalid")
+    local name = memory_read("buffer", address+24, length)
+    assert(type(name) == "string" and #name == length, "Name string read incomplete")
+    -- A removal can move rows during a read; reject names from an expired row.
+    assert(entityRecord(ecs.index, entity) == record
+        and tablePointer(record, "archetype") == archetype and tableNumber(record, "row") == row,
+        "ECS name row changed")
+    local rowEntity = arraySlot(tablePointer(archetype, "entities"), row)
+    assert(memory_read("int", rowEntity+12) == 3 and memory_read("double", rowEntity) == entity,
+        "ECS name entity changed")
+    return name
+end
+local function itemName(model, ecs, entity, record, archetype, cached, row)
+    local ok, name = pcall(readItemName, ecs, entity, record, archetype, cached.name, row)
+    if ok then return name, "ECS.Name" end
+    local detail = tostring(name)
+    local attrOK, attribute = pcall(function() return model:GetAttribute("EntityName") end)
+    if attrOK and type(attribute) == "string" and attribute ~= "" then
+        return attribute, "attribute.EntityName", detail
+    end
+    return model.Name, "model.Name", detail
 end
 local function itemState(model)
     local ecs = state.ecs
@@ -441,6 +368,7 @@ local function itemState(model)
                 if id == ecs.draggable then cached.draggable=true end
                 if id == ecs.sellable then cached.sellable=true end
                 if id == ecs.valuable then cached.valuable=i end
+                if id == ecs.name then cached.name=i end
                 if id >= 281474976710656 and math.floor(id/16777216)%16777216 == ecs.shop then cached.shop=true end
             end
         end
@@ -460,7 +388,8 @@ local function itemState(model)
         if hum and hum.Health <= 0 then
             local value = model:GetAttribute("Value")
             if type(value) == "number" and value > 0 and value < math.huge then
-                return shop, draggable, sellable, value, nil, "attributeValue"
+                return shop, draggable, sellable, value, nil, "attributeValue",
+                    itemName(model, ecs, entity, record, archetype, cached, row)
             end
             if value ~= nil then
                 return shop, draggable, sellable, nil, "NPC Value attribute is not positive and finite"
@@ -478,7 +407,8 @@ local function itemState(model)
     if not (value > 0 and value < math.huge) then
         return shop, draggable, sellable, nil, "Valuable component is not positive and finite"
     end
-    return shop, draggable, sellable, value, nil, "ECS.Valuable"
+    return shop, draggable, sellable, value, nil, "ECS.Valuable",
+        itemName(model, ecs, entity, record, archetype, cached, row)
 end
 
 local function scanTrains()
@@ -535,7 +465,7 @@ local function scanItems()
     local rejected = {anchored=0, train=0, shop=0, notDraggable=0, notSellable=0, noValue=0, invalidValue=0, physics=0, ecs=0}
     state.ecsDetail, state.valueDetail = nil, nil
     local function consider(model, folderAddress, corpse)
-        local flagOK, shop, draggable, sellable, value, valueError, valueSource = pcall(itemState, model)
+        local flagOK, shop, draggable, sellable, value, valueError, valueSource, name, nameSource, nameDetail = pcall(itemState, model)
         if not flagOK then rejected.ecs=rejected.ecs+1 state.ecsDetail=tostring(shop) return end
         if shop then rejected.shop=rejected.shop+1 return end
         if not sellable then rejected.notSellable=rejected.notSellable+1 return end
@@ -552,8 +482,9 @@ local function scanItems()
         if anchored == nil then rejected.physics = rejected.physics+1 return end
         if anchored then rejected.anchored = rejected.anchored+1 return end
         if insideTrain(position) then rejected.train = rejected.train+1 return end
-        result[#result+1] = {model=model, key=model.Name, name=itemName(model, corpse), value=value,
-            entity=model:GetAttribute("entity_client"), valueSource=valueSource, folderAddress=folderAddress, corpse=corpse}
+        result[#result+1] = {model=model, key=model.Name, name=corpse and (name .. " corpse") or name, value=value,
+            entity=model:GetAttribute("entity_client"), valueSource=valueSource, nameSource=nameSource,
+            nameDetail=nameDetail, folderAddress=folderAddress, corpse=corpse}
         count = count+1
     end
     -- Streamed dropped objects also appear directly under Workspace.
@@ -678,7 +609,7 @@ local function update()
         end
         local best, bestValue, itemDistance, itemPosition = nil, -1, math.huge, nil
         for _, item in ipairs(not unavailable and state.items or {}) do
-            local ok, distance, position, value = pcall(function()
+            local ok, distance, position, value, name, nameSource, nameDetail = pcall(function()
                 local model = item.model
                 local parent = model.Parent
                 if not parent or parent.Address ~= item.folderAddress or model.Name ~= item.key then return nil end
@@ -686,7 +617,8 @@ local function update()
                 local hum = model:FindFirstChild("Humanoid")
                 if hum and not (hum.Health <= 0) then return nil end
                 if item.corpse and not hum then return nil end
-                local shop, draggable, sellable, currentValue, valueError, valueSource = itemState(model)
+                local shop, draggable, sellable, currentValue, valueError, valueSource,
+                    currentName, currentNameSource, currentNameDetail = itemState(model)
                 if shop or not draggable or not sellable then return nil end
                 if not currentValue then state.valueDetail=valueError return nil end
                 local part = item.corpse and (model:FindFirstChild("HumanoidRootPart") or getPart(model)) or getPart(model)
@@ -695,11 +627,14 @@ local function update()
                 if anchored == nil then error("Physical state unavailable") end
                 if anchored or insideTrain(position) then return nil end
                 item.valueSource = valueSource
-                return (position - origin).Magnitude, position, currentValue
+                return (position - origin).Magnitude, position, currentValue,
+                    currentName, currentNameSource, currentNameDetail
             end)
             if not ok then unavailable=true state.ecsDetail=tostring(distance) end
             if ok and distance then
                 item.value = value
+                item.name = item.corpse and (name .. " corpse") or name
+                item.nameSource, item.nameDetail = nameSource, nameDetail
                 if value > bestValue or (value == bestValue and distance < itemDistance) then
                     best, bestValue, itemDistance, itemPosition = item, value, distance, position
                 end
@@ -711,7 +646,8 @@ local function update()
             itemText = string.format("Best item: %s | $%s | %.0f studs", best.name, tostring(best.value), itemDistance)
             arrowTargets.item = itemPosition
             state.bestItem = {name=best.name, key=best.key, value=bestValue, entity=best.entity,
-                valueSource=best.valueSource, distance=itemDistance, position=itemPosition}
+                valueSource=best.valueSource, nameSource=best.nameSource, nameDetail=best.nameDetail,
+                distance=itemDistance, position=itemPosition}
         end
     else
         bankText, itemText = "Bank code: waiting for character", "Best item: waiting for character"
