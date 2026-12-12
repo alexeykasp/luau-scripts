@@ -2,7 +2,8 @@
 -- Stop and remove all three lines: _G.DeadRailsHUDEnabled = false
 -- Restart: run this script again; it enables the HUD automatically.
 -- Graphic arrows point relative to camera yaw; no direction text is appended.
--- Values below were read from the game's Valuable components.
+-- Loot prices are read from live ECS Valuable on every update; dead NPCs without
+-- that component retain their replicated Value attribute as a dynamic fallback.
 -- ShopProperty, Draggable and Sellable are checked in the replicated ECS using read-only
 -- memory access. Unpaid shop stock and objects inside train bounds are skipped.
 local env = _G
@@ -12,124 +13,125 @@ local state = { running = true, banks = {}, items = {}, ores = {}, updates = 0 }
 env.DeadRailsBankHUD = state
 local ws = game:GetService("Workspace")
 local players = game:GetService("Players")
-local itemCatalog = {
-    ["ammo_arrow"] = { name = "Arrows", value = 4 },
-    ["ammo_ballista_bolts"] = { name = "Ballista Bolts", value = 20 },
-    ["ammo_cannon_balls"] = { name = "Cannon Balls", value = 35 },
-    ["ammo_heavy"] = { name = "Heavy Ammo", value = 10 },
-    ["ammo_light"] = { name = "Light Ammo", value = 7 },
-    ["ammo_medium"] = { name = "Medium Ammo", value = 7 },
-    ["ammo_shells"] = { name = "Shotgun Shells", value = 7 },
-    ["armor_chestplate"] = { name = "Chestplate", value = 50 },
-    ["armor_helmet"] = { name = "Helmet", value = 40 },
-    ["armor_pauldron_left"] = { name = "Left Pauldron", value = 30 },
-    ["armor_pauldron_right"] = { name = "Right Pauldron", value = 30 },
-    ["ballista"] = { name = "Ballista", value = 60 },
-    ["bandage"] = { name = "Bandage", value = 5 },
-    ["banjo"] = { name = "Banjo", value = 10 },
-    ["barbed_wire"] = { name = "Barbed Wire", value = 10 },
-    ["barbell"] = { name = "Barbell", value = 10 },
-    ["barrel"] = { name = "Barrel", value = 5 },
-    ["bear_trap"] = { name = "Bear Trap", value = 10 },
-    ["blunderbuss"] = { name = "Blunderbuss", value = 21 },
-    ["bolt_action_rifle"] = { name = "Bolt Action Rifle", value = 30 },
-    ["bone_meal"] = { name = "Bone Meal", value = 5 },
-    ["bones"] = { name = "Bones", value = 5 },
-    ["book"] = { name = "Book", value = 5 },
-    ["boxing_gloves"] = { name = "Boxing Gloves", value = 60 },
-    ["brain_jar"] = { name = "Brain in a Jar", value = 250 },
-    ["bucket"] = { name = "Bucket", value = 10 },
-    ["camera"] = { name = "Camera", value = 15 },
-    ["campfire"] = { name = "Campfire", value = 10 },
-    ["cannon"] = { name = "Cannon", value = 200 },
-    ["canteen"] = { name = "Canteen", value = 10 },
-    ["cavalry_sword"] = { name = "Cavalry Sword", value = 15 },
-    ["chair"] = { name = "Chair", value = 5 },
-    ["coal"] = { name = "Coal", value = 10 },
-    ["cooked_turkey"] = { name = "Cooked Turkey", value = 15 },
-    ["corpse"] = { name = "Corpse", value = 5 },
-    ["crate_sheet_metal"] = { name = "Sheet Metal Crate", value = 4 },
-    ["crossbow"] = { name = "Crossbow", value = 10 },
-    ["crucifix"] = { name = "Crucifix", value = 50 },
-    ["dumbbell"] = { name = "Dumbbell", value = 10 },
-    ["dynamite"] = { name = "Dynamite", value = 10 },
-    ["electrocutioner"] = { name = "Electrocutioner", value = 150 },
-    ["elephant_rifle"] = { name = "Elephant Rifle", value = 60 },
-    ["excalibur"] = { name = "Excalibur", value = 40 },
-    ["firework_gun"] = { name = "Firework Gun", value = 15 },
-    ["flamethrower"] = { name = "Flamethrower", value = 50 },
-    ["flintlock"] = { name = "Flintlock", value = 30 },
-    ["glass_bottle"] = { name = "Glass Bottle", value = 30 },
-    ["gold_bar"] = { name = "Gold Bar", value = 50 },
-    ["gold_cup"] = { name = "Gold Cup", value = 25 },
-    ["gold_nugget"] = { name = "Gold Nugget", value = 25 },
-    ["gold_painting"] = { name = "Gold Painting", value = 35 },
-    ["gold_plate"] = { name = "Gold Plate", value = 20 },
-    ["gold_pocket_watch"] = { name = "Gold Pocket Watch", value = 15 },
-    ["gold_statue"] = { name = "Gold Statue", value = 45 },
-    ["gold_trophy"] = { name = "Gold Trophy", value = 25 },
-    ["gunpowder_barrel"] = { name = "Gunpowder Barrel", value = 20 },
-    ["holy_hand_grenade"] = { name = "Holy Hand Grenade", value = 300 },
-    ["holy_water"] = { name = "Holy Water", value = 30 },
-    ["horse_cart"] = { name = "Horse Cart", value = 25 },
-    ["horse_feed"] = { name = "Horse Feed", value = 5 },
-    ["horse_whistle"] = { name = "Horse Whistle", value = 15 },
-    ["horseshoes"] = { name = "Horseshoes", value = 25 },
-    ["jade_sword"] = { name = "Jade Sword", value = 250 },
-    ["kettlebell_flat"] = { name = "Flat kettlebell", value = 10 },
-    ["kettlebell_round"] = { name = "Round kettlebell", value = 10 },
-    ["landmine"] = { name = "Landmine", value = 15 },
-    ["lantern"] = { name = "Lantern", value = 7 },
-    ["lightning_rod"] = { name = "Lightning Rod", value = 10 },
-    ["lincolns_ghosts_top_hat"] = { name = "Lincoln's Ghost's Top Hat", value = 40 },
-    ["lincolns_top_hat"] = { name = "Lincoln's Top Hat", value = 25 },
-    ["longinus_spear"] = { name = "Spear of Longinus", value = 300 },
-    ["mauser"] = { name = "Mauser", value = 14 },
-    ["maxim_gun"] = { name = "Maxim Gun", value = 60 },
-    ["mining_helmet"] = { name = "Mining Helmet", value = 15 },
-    ["molotov"] = { name = "Molotov", value = 15 },
-    ["navy_revolver"] = { name = "Navy Revolver", value = 20 },
-    ["occult_currency"] = { name = "Occult Currency", value = 20 },
-    ["occult_dagger"] = { name = "Occult Dagger", value = 15 },
-    ["occult_hex_stones"] = { name = "Hex Stones", value = 10 },
-    ["pickaxe"] = { name = "Pickaxe", value = 15 },
-    ["ray_pistol"] = { name = "Ray Pistol", value = 100 },
-    ["ray_rifle"] = { name = "Ray Rifle", value = 100 },
-    ["revolver"] = { name = "Revolver", value = 15 },
-    ["revolver_rifle"] = { name = "Revolver Rifle", value = 20 },
-    ["rifle"] = { name = "Rifle", value = 30 },
-    ["ritual_ash"] = { name = "Ritual Ash", value = 10 },
-    ["rope"] = { name = "Rope", value = 5 },
-    ["saddle"] = { name = "Saddle", value = 25 },
-    ["sand_painting"] = { name = "Sand Buried Painting", value = 30 },
-    ["sand_pocket_watch"] = { name = "Sand Buried Pocket Watch", value = 10 },
-    ["sawed_off_shotgun"] = { name = "Sawed-Off Shotgun", value = 20 },
-    ["sheet_metal"] = { name = "Sheet Metal", value = 10 },
-    ["shotgun"] = { name = "Shotgun", value = 21 },
-    ["silver_bar"] = { name = "Silver Bar", value = 25 },
-    ["silver_cup"] = { name = "Silver Cup", value = 12 },
-    ["silver_nugget"] = { name = "Silver Nugget", value = 12 },
-    ["silver_painting"] = { name = "Silver Painting", value = 12 },
-    ["silver_plate"] = { name = "Silver Plate", value = 10 },
-    ["silver_pocket_watch"] = { name = "Silver Pocket Watch", value = 7 },
-    ["silver_statue"] = { name = "Silver Statue", value = 20 },
-    ["silver_trophy"] = { name = "Silver Trophy", value = 12 },
-    ["skeleton_grenade"] = { name = "Skeleton Grenade", value = 30 },
-    ["snake_oil"] = { name = "Snake Oil", value = 15 },
-    ["spear"] = { name = "Spear", value = 15 },
-    ["stone_statue"] = { name = "Stone Statue", value = 5 },
-    ["strange_mask"] = { name = "Strange Mask", value = 250 },
-    ["teapot"] = { name = "Teapot", value = 5 },
-    ["tesla_cannon"] = { name = "Tesla Cannon", value = 375 },
-    ["thompson"] = { name = "Thompson", value = 50 },
-    ["tomahawk"] = { name = "Tomahawk", value = 15 },
-    ["torch"] = { name = "Torch", value = 5 },
-    ["vampire_knife"] = { name = "Vampire Knife", value = 100 },
-    ["vase_1"] = { name = "Vase", value = 5 },
-    ["vase_2"] = { name = "Vase", value = 5 },
-    ["wheel"] = { name = "Wheel", value = 5 },
-    ["wood_club"] = { name = "Wooden club", value = 10 },
-    ["wood_painting"] = { name = "Wooden Painting", value = 5 },
+-- Friendly names only; these never determine eligibility or prices.
+local itemNames = {
+    ["ammo_arrow"] = "Arrows",
+    ["ammo_ballista_bolts"] = "Ballista Bolts",
+    ["ammo_cannon_balls"] = "Cannon Balls",
+    ["ammo_heavy"] = "Heavy Ammo",
+    ["ammo_light"] = "Light Ammo",
+    ["ammo_medium"] = "Medium Ammo",
+    ["ammo_shells"] = "Shotgun Shells",
+    ["armor_chestplate"] = "Chestplate",
+    ["armor_helmet"] = "Helmet",
+    ["armor_pauldron_left"] = "Left Pauldron",
+    ["armor_pauldron_right"] = "Right Pauldron",
+    ["ballista"] = "Ballista",
+    ["bandage"] = "Bandage",
+    ["banjo"] = "Banjo",
+    ["barbed_wire"] = "Barbed Wire",
+    ["barbell"] = "Barbell",
+    ["barrel"] = "Barrel",
+    ["bear_trap"] = "Bear Trap",
+    ["blunderbuss"] = "Blunderbuss",
+    ["bolt_action_rifle"] = "Bolt Action Rifle",
+    ["bone_meal"] = "Bone Meal",
+    ["bones"] = "Bones",
+    ["book"] = "Book",
+    ["boxing_gloves"] = "Boxing Gloves",
+    ["brain_jar"] = "Brain in a Jar",
+    ["bucket"] = "Bucket",
+    ["camera"] = "Camera",
+    ["campfire"] = "Campfire",
+    ["cannon"] = "Cannon",
+    ["canteen"] = "Canteen",
+    ["cavalry_sword"] = "Cavalry Sword",
+    ["chair"] = "Chair",
+    ["coal"] = "Coal",
+    ["cooked_turkey"] = "Cooked Turkey",
+    ["corpse"] = "Corpse",
+    ["crate_sheet_metal"] = "Sheet Metal Crate",
+    ["crossbow"] = "Crossbow",
+    ["crucifix"] = "Crucifix",
+    ["dumbbell"] = "Dumbbell",
+    ["dynamite"] = "Dynamite",
+    ["electrocutioner"] = "Electrocutioner",
+    ["elephant_rifle"] = "Elephant Rifle",
+    ["excalibur"] = "Excalibur",
+    ["firework_gun"] = "Firework Gun",
+    ["flamethrower"] = "Flamethrower",
+    ["flintlock"] = "Flintlock",
+    ["glass_bottle"] = "Glass Bottle",
+    ["gold_bar"] = "Gold Bar",
+    ["gold_cup"] = "Gold Cup",
+    ["gold_nugget"] = "Gold Nugget",
+    ["gold_painting"] = "Gold Painting",
+    ["gold_plate"] = "Gold Plate",
+    ["gold_pocket_watch"] = "Gold Pocket Watch",
+    ["gold_statue"] = "Gold Statue",
+    ["gold_trophy"] = "Gold Trophy",
+    ["gunpowder_barrel"] = "Gunpowder Barrel",
+    ["holy_hand_grenade"] = "Holy Hand Grenade",
+    ["holy_water"] = "Holy Water",
+    ["horse_cart"] = "Horse Cart",
+    ["horse_feed"] = "Horse Feed",
+    ["horse_whistle"] = "Horse Whistle",
+    ["horseshoes"] = "Horseshoes",
+    ["jade_sword"] = "Jade Sword",
+    ["kettlebell_flat"] = "Flat kettlebell",
+    ["kettlebell_round"] = "Round kettlebell",
+    ["landmine"] = "Landmine",
+    ["lantern"] = "Lantern",
+    ["lightning_rod"] = "Lightning Rod",
+    ["lincolns_ghosts_top_hat"] = "Lincoln's Ghost's Top Hat",
+    ["lincolns_top_hat"] = "Lincoln's Top Hat",
+    ["longinus_spear"] = "Spear of Longinus",
+    ["mauser"] = "Mauser",
+    ["maxim_gun"] = "Maxim Gun",
+    ["mining_helmet"] = "Mining Helmet",
+    ["molotov"] = "Molotov",
+    ["navy_revolver"] = "Navy Revolver",
+    ["occult_currency"] = "Occult Currency",
+    ["occult_dagger"] = "Occult Dagger",
+    ["occult_hex_stones"] = "Hex Stones",
+    ["pickaxe"] = "Pickaxe",
+    ["ray_pistol"] = "Ray Pistol",
+    ["ray_rifle"] = "Ray Rifle",
+    ["revolver"] = "Revolver",
+    ["revolver_rifle"] = "Revolver Rifle",
+    ["rifle"] = "Rifle",
+    ["ritual_ash"] = "Ritual Ash",
+    ["rope"] = "Rope",
+    ["saddle"] = "Saddle",
+    ["sand_painting"] = "Sand Buried Painting",
+    ["sand_pocket_watch"] = "Sand Buried Pocket Watch",
+    ["sawed_off_shotgun"] = "Sawed-Off Shotgun",
+    ["sheet_metal"] = "Sheet Metal",
+    ["shotgun"] = "Shotgun",
+    ["silver_bar"] = "Silver Bar",
+    ["silver_cup"] = "Silver Cup",
+    ["silver_nugget"] = "Silver Nugget",
+    ["silver_painting"] = "Silver Painting",
+    ["silver_plate"] = "Silver Plate",
+    ["silver_pocket_watch"] = "Silver Pocket Watch",
+    ["silver_statue"] = "Silver Statue",
+    ["silver_trophy"] = "Silver Trophy",
+    ["skeleton_grenade"] = "Skeleton Grenade",
+    ["snake_oil"] = "Snake Oil",
+    ["spear"] = "Spear",
+    ["stone_statue"] = "Stone Statue",
+    ["strange_mask"] = "Strange Mask",
+    ["teapot"] = "Teapot",
+    ["tesla_cannon"] = "Tesla Cannon",
+    ["thompson"] = "Thompson",
+    ["tomahawk"] = "Tomahawk",
+    ["torch"] = "Torch",
+    ["vampire_knife"] = "Vampire Knife",
+    ["vase_1"] = "Vase",
+    ["vase_2"] = "Vase",
+    ["wheel"] = "Wheel",
+    ["wood_club"] = "Wooden club",
+    ["wood_painting"] = "Wooden Painting",
 }
 
 local function makeLabel(text, color)
@@ -246,6 +248,26 @@ local function getPart(model)
     end
 end
 
+local function itemRoots()
+    local roots = {ws}
+    for _, folderName in ipairs({"ObjectModels", "RuntimeItems", "RuntimeEntities", "RuntimeEnemies", "NightEnemies"}) do
+        local folder = ws:FindFirstChild(folderName)
+        if folder then roots[#roots+1] = folder end
+    end
+    return roots
+end
+local function validEntity(entity)
+    return type(entity) == "number" and entity > 0 and entity < math.huge and entity == math.floor(entity)
+end
+local function itemName(model, corpse)
+    local name = model:GetAttribute("EntityName")
+    if type(name) ~= "string" or name == "" then
+        name = itemNames[model.Name] or (model.Name:gsub("_", " "):gsub("(%l)(%u)", "%1 %2")
+            :gsub("(%a)([%w']*)", function(first, rest) return first:upper() .. rest end))
+    end
+    return corpse and (name .. " corpse") or name
+end
+
 
 -- Physical layout validated against live Position, Size and CanCollide.
 local PHYSICS_POINTER, PHYSICS_FLAGS = 0x178, 0x1BE
@@ -275,7 +297,7 @@ end
 
 -- Read-only Luau table layout, checked before every lookup. ECS IDs and
 -- entity-index addresses are discovered for this session, never hardcoded.
-local fieldCache, archetypeCache = {}, {}
+local fieldCache, archetypeCache, gcScanned = {}, {}, false
 local function pointer(value)
     return type(value) == "number" and value >= 65536 and value < 140737488355328
 end
@@ -326,6 +348,7 @@ local function arraySlot(address, index)
     return array+(index-1)*16
 end
 local function entityRecord(entityIndex, entity)
+    assert(validEntity(entity), "Item entity unavailable")
     local sparse = tablePointer(entityIndex, "sparse_array")
     local slot = arraySlot(sparse, entity % 16777216)
     assert(memory_read("int", slot+12) == 6, "ECS entity missing")
@@ -339,86 +362,123 @@ local function entityRecord(entityIndex, entity)
     return record
 end
 local function initializeECS()
-    local samples = {}
-    local roots = {ws}
-    local objects = ws:FindFirstChild("ObjectModels")
-    if objects then roots[#roots+1] = objects end
-    for _, objects in ipairs(roots) do
+    local samples, seen = {}, {}
+    for _, objects in ipairs(itemRoots()) do
         for _, model in ipairs(objects:GetChildren()) do
-            local id = model:GetAttribute("entity_client")
-            if model.ClassName == "Model" and itemCatalog[model.Name] and type(id) == "number" and id > 0 then
-                samples[#samples+1] = id
-                if #samples >= 3 then break end
+            if model.ClassName == "Model" then
+                local id = model:GetAttribute("entity_client")
+                if validEntity(id) and not seen[id] then
+                    samples[#samples+1], seen[id] = id, true
+                    if #samples >= 3 then break end
+                end
             end
         end
         if #samples >= 3 then break end
     end
     assert(#samples > 0, "No replicated ECS sample loaded")
     local function inspect(probes)
-        local shop, draggable, sellable, indices = nil, nil, nil, {}
+        local shop, draggable, sellable, valuable, indices = nil, nil, nil, nil, {}
         for _, probe in ipairs(probes) do
             for _, entry in ipairs(probe) do
                 local tag = memory_read("int", entry.addr+12)
-                if not hasStringKey(entry.addr, entry.key) then
+                if type(entry.key) ~= "string" or not hasStringKey(entry.addr, entry.key) then
                     -- Heap scanners also report incidental matches; verify each key.
-                elseif tag == 3 and (entry.key == "ShopProperty" or entry.key == "Draggable" or entry.key == "Sellable") then
+                elseif tag == 3 and (entry.key == "ShopProperty" or entry.key == "Draggable"
+                    or entry.key == "Sellable" or entry.key == "Valuable") then
                     local id = memory_read("double", entry.addr)
                     if id > 0 and id < 16777216 and id == math.floor(id) then
                         if entry.key == "ShopProperty" then shop=id
-                        elseif entry.key == "Sellable" then sellable=id else draggable=id end
+                        elseif entry.key == "Sellable" then sellable=id
+                        elseif entry.key == "Valuable" then valuable=id else draggable=id end
                     end
                 elseif tag == 6 and entry.key == "entity_index" then
                     indices[#indices+1] = memory_read("uintptr", entry.addr)
                 end
             end
         end
-        if not shop or not draggable or not sellable then return nil end
+        if not shop or not draggable or not sellable or not valuable then return nil end
         for _, entityIndex in ipairs(indices) do
             local ok = pcall(function()
                 for _, id in ipairs(samples) do entityRecord(entityIndex, id) end
             end)
-            if ok then return {index=entityIndex, shop=shop, draggable=draggable, sellable=sellable} end
+            if ok then return {index=entityIndex, shop=shop, draggable=draggable, sellable=sellable, valuable=valuable} end
         end
     end
     local probes = {}
-    for _, key in ipairs({"__DeadRailsHUDSellProbe", "__DeadRailsHUDProbe", "__DeadRailsShopECSProbe", "__DeadRailsECSProbe"}) do
+    for _, key in ipairs({"__DeadRailsHUDSellProbe", "__DeadRailsHUDProbe", "__DeadRailsShopECSProbe",
+        "__DeadRailsECSProbe", "__DeadRailsValuableProbe"}) do
         if type(env[key]) == "table" then probes[#probes+1]=env[key] end
     end
     local ecs = inspect(probes)
-    if not ecs then
-        env.__DeadRailsHUDProbe = getgc({"ShopProperty", "Draggable", "Sellable", "entity_index"})
+    if not ecs and not gcScanned then
+        gcScanned = true
+        env.__DeadRailsHUDProbe = getgc({"ShopProperty", "Draggable", "Sellable", "Valuable", "entity_index"})
         fieldCache = {}
         ecs = inspect({env.__DeadRailsHUDProbe})
     end
     assert(ecs, "Replicated ECS state unavailable")
     state.ecs = ecs
+    state.valueSource = "ECS.Valuable"
 end
-local function itemFlags(model)
+local function itemState(model)
     local ecs = state.ecs
     assert(ecs, "ECS not initialized")
     local entity = model:GetAttribute("entity_client")
-    assert(type(entity) == "number" and entity > 0, "Item entity unavailable")
     local record = entityRecord(ecs.index, entity)
     local archetype = tablePointer(record, "archetype")
     local cached = archetypeCache[archetype]
-    if cached then return cached.shop, cached.draggable, cached.sellable end
-    local types = tablePointer(archetype, "types")
-    local size = memory_read("int", types+8)
-    assert(size > 0 and size <= 512, "Invalid ECS type list")
-    local shop, draggable, sellable = false, false, false
-    for i=1,size do
-        local node = arraySlot(types, i)
-        local tag = memory_read("int", node+12)
-        if tag ~= 0 then
-            assert(tag == 3, "Invalid ECS component type")
-            local id = memory_read("double", node)
-            if id == ecs.draggable then draggable=true end
-            if id == ecs.sellable then sellable=true end
-            if id >= 281474976710656 and math.floor(id/16777216)%16777216 == ecs.shop then shop=true end
+    if not cached then
+        local types = tablePointer(archetype, "types")
+        local size = memory_read("int", types+8)
+        assert(size > 0 and size <= 512, "Invalid ECS type list")
+        cached = {shop=false, draggable=false, sellable=false}
+        for i=1,size do
+            local node = arraySlot(types, i)
+            local tag = memory_read("int", node+12)
+            if tag ~= 0 then
+                assert(tag == 3, "Invalid ECS component type")
+                local id = memory_read("double", node)
+                if id == ecs.draggable then cached.draggable=true end
+                if id == ecs.sellable then cached.sellable=true end
+                if id == ecs.valuable then cached.valuable=i end
+                if id >= 281474976710656 and math.floor(id/16777216)%16777216 == ecs.shop then cached.shop=true end
+            end
         end
+        archetypeCache[archetype] = cached
     end
-    archetypeCache[archetype] = {shop=shop, draggable=draggable, sellable=sellable}
-    return shop, draggable, sellable
+    local shop, draggable, sellable = cached.shop, cached.draggable, cached.sellable
+    if shop or not draggable or not sellable then return shop, draggable, sellable end
+    -- Rows can move when another entity is removed: never cache a row or price.
+    local row = tableNumber(record, "row")
+    local rowEntity = arraySlot(tablePointer(archetype, "entities"), row)
+    assert(memory_read("int", rowEntity+12) == 3 and memory_read("double", rowEntity) == entity,
+        "ECS archetype row changed")
+    if not cached.valuable then
+        -- Preserve NPCs whose corpse price is replicated only as an attribute.
+        -- A present Valuable (including zero or invalid data) always owns its price.
+        local hum = model:FindFirstChild("Humanoid")
+        if hum and hum.Health <= 0 then
+            local value = model:GetAttribute("Value")
+            if type(value) == "number" and value > 0 and value < math.huge then
+                return shop, draggable, sellable, value, nil, "attributeValue"
+            end
+            if value ~= nil then
+                return shop, draggable, sellable, nil, "NPC Value attribute is not positive and finite"
+            end
+        end
+        return shop, draggable, sellable
+    end
+    local column = arraySlot(tablePointer(archetype, "columns"), cached.valuable)
+    assert(memory_read("int", column+12) == 6, "Valuable column unavailable")
+    local valueSlot = arraySlot(memory_read("uintptr", column), row)
+    if memory_read("int", valueSlot+12) ~= 3 then
+        return shop, draggable, sellable, nil, "Valuable component is not numeric"
+    end
+    local value = memory_read("double", valueSlot)
+    if not (value > 0 and value < math.huge) then
+        return shop, draggable, sellable, nil, "Valuable component is not positive and finite"
+    end
+    return shop, draggable, sellable, value, nil, "ECS.Valuable"
 end
 
 local function scanTrains()
@@ -469,53 +529,44 @@ local function insideTrain(position)
 end
 
 local function scanItems()
-    if not state.ecs then initializeECS() end
     fieldCache, archetypeCache = {}, {}
+    if not state.ecs then initializeECS() end
     local result, count = {}, 0
-    local rejected = {anchored=0, train=0, shop=0, notDraggable=0, notSellable=0, physics=0, ecs=0}
-    local function consider(model, folderAddress, data, corpse)
-        local flagOK, shop, draggable, sellable = pcall(itemFlags, model)
+    local rejected = {anchored=0, train=0, shop=0, notDraggable=0, notSellable=0, noValue=0, invalidValue=0, physics=0, ecs=0}
+    state.ecsDetail, state.valueDetail = nil, nil
+    local function consider(model, folderAddress, corpse)
+        local flagOK, shop, draggable, sellable, value, valueError, valueSource = pcall(itemState, model)
         if not flagOK then rejected.ecs=rejected.ecs+1 state.ecsDetail=tostring(shop) return end
         if shop then rejected.shop=rejected.shop+1 return end
         if not sellable then rejected.notSellable=rejected.notSellable+1 return end
         if not draggable then rejected.notDraggable=rejected.notDraggable+1 return end
+        if not value then
+            if valueError then
+                rejected.invalidValue=rejected.invalidValue+1 state.valueDetail=valueError
+            else rejected.noValue=rejected.noValue+1 end
+            return
+        end
         local part = corpse and (model:FindFirstChild("HumanoidRootPart") or getPart(model)) or getPart(model)
         if not part then return end
         local anchored, position = readPhysicalState(part)
         if anchored == nil then rejected.physics = rejected.physics+1 return end
         if anchored then rejected.anchored = rejected.anchored+1 return end
         if insideTrain(position) then rejected.train = rejected.train+1 return end
-        result[#result+1] = {model=model, key=model.Name, name=data.name, value=data.value,
-            folderAddress=folderAddress, corpse=corpse}
+        result[#result+1] = {model=model, key=model.Name, name=itemName(model, corpse), value=value,
+            entity=model:GetAttribute("entity_client"), valueSource=valueSource, folderAddress=folderAddress, corpse=corpse}
         count = count+1
     end
     -- Streamed dropped objects also appear directly under Workspace.
-    local roots = {ws}
-    for _, folderName in ipairs({"ObjectModels", "RuntimeItems", "RuntimeEntities", "RuntimeEnemies", "NightEnemies"}) do
-        local folder = ws:FindFirstChild(folderName)
-        if folder then roots[#roots+1] = folder end
-    end
-    for _, folder in ipairs(roots) do
+    for _, folder in ipairs(itemRoots()) do
             local folderAddress = folder.Address
             for _, model in ipairs(folder:GetChildren()) do
                 local ok, err = pcall(function()
                     if model.ClassName ~= "Model" then return end
-                    local data = itemCatalog[model.Name]
-                    if data then
-                        consider(model, folderAddress, data, false)
-                    else
-                        local hum = model:FindFirstChild("Humanoid")
-                        if hum and hum.Health <= 0 then
-                            local value = model:GetAttribute("Value")
-                            -- NPC corpses have their own value; the generic corpse
-                            -- object's $5 must never be assigned to every dead NPC.
-                            if type(value) == "number" and value > 0 then
-                                local name = model:GetAttribute("EntityName")
-                                if type(name) ~= "string" then name=model.Name end
-                                consider(model, folderAddress, {name=name .. " corpse",value=value}, true)
-                            end
-                        end
-                    end
+                    if not validEntity(model:GetAttribute("entity_client")) then return end
+                    local hum = model:FindFirstChild("Humanoid")
+                    if hum and not (hum.Health <= 0) then return end
+                    -- Eligibility and price do not depend on a known object name.
+                    consider(model, folderAddress, hum ~= nil)
                 end)
                 if not ok then rejected.ecs=rejected.ecs+1 state.ecsDetail=tostring(err) end
             end
@@ -627,26 +678,31 @@ local function update()
         end
         local best, bestValue, itemDistance, itemPosition = nil, -1, math.huge, nil
         for _, item in ipairs(not unavailable and state.items or {}) do
-            local ok, distance, position = pcall(function()
+            local ok, distance, position, value = pcall(function()
                 local model = item.model
                 local parent = model.Parent
                 if not parent or parent.Address ~= item.folderAddress or model.Name ~= item.key then return nil end
-                local shop, draggable, sellable = itemFlags(model)
+                if model:GetAttribute("entity_client") ~= item.entity then return nil end
+                local hum = model:FindFirstChild("Humanoid")
+                if hum and not (hum.Health <= 0) then return nil end
+                if item.corpse and not hum then return nil end
+                local shop, draggable, sellable, currentValue, valueError, valueSource = itemState(model)
                 if shop or not draggable or not sellable then return nil end
+                if not currentValue then state.valueDetail=valueError return nil end
                 local part = item.corpse and (model:FindFirstChild("HumanoidRootPart") or getPart(model)) or getPart(model)
                 if not part then return nil end
-                if item.corpse then
-                    local hum = model:FindFirstChild("Humanoid")
-                    if not hum or hum.Health > 0 then return nil end
-                end
                 local anchored, position = readPhysicalState(part)
                 if anchored == nil then error("Physical state unavailable") end
                 if anchored or insideTrain(position) then return nil end
-                return (position - origin).Magnitude, position
+                item.valueSource = valueSource
+                return (position - origin).Magnitude, position, currentValue
             end)
             if not ok then unavailable=true state.ecsDetail=tostring(distance) end
-            if ok and distance and (item.value > bestValue or (item.value == bestValue and distance < itemDistance)) then
-                best, bestValue, itemDistance, itemPosition = item, item.value, distance, position
+            if ok and distance then
+                item.value = value
+                if value > bestValue or (value == bestValue and distance < itemDistance) then
+                    best, bestValue, itemDistance, itemPosition = item, value, distance, position
+                end
             end
         end
         if unavailable then
@@ -654,7 +710,8 @@ local function update()
         elseif best then
             itemText = string.format("Best item: %s | $%s | %.0f studs", best.name, tostring(best.value), itemDistance)
             arrowTargets.item = itemPosition
-            state.bestItem = {name=best.name, value=best.value, distance=itemDistance, position=itemPosition}
+            state.bestItem = {name=best.name, key=best.key, value=bestValue, entity=best.entity,
+                valueSource=best.valueSource, distance=itemDistance, position=itemPosition}
         end
     else
         bankText, itemText = "Bank code: waiting for character", "Best item: waiting for character"
