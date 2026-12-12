@@ -719,7 +719,12 @@ local function scanBonds()
     local result = {}
     for _, folder in ipairs(itemRoots()) do
         local parentAddress = folder.Address
-        for _, model in ipairs(folder:GetChildren()) do
+        for modelIndex, model in ipairs(folder:GetChildren()) do
+            -- Yield between models, outside every coherent ECS snapshot.
+            if modelIndex%8 == 0 then
+                task.wait()
+                assert(active(), "HUD bond scan stopped")
+            end
             local ok, err = pcall(function()
                 if model.ClassName ~= "Model" then return end
                 local entity = model:GetAttribute("entity_client")
@@ -1031,7 +1036,13 @@ local function scanItems()
     -- Streamed dropped objects also appear directly under Workspace.
     for _, folder in ipairs(itemRoots()) do
             local folderAddress = folder.Address
-            for _, model in ipairs(folder:GetChildren()) do
+            for modelIndex, model in ipairs(folder:GetChildren()) do
+                -- The complete item + bond pass can exceed Matcha's no-yield budget.
+                -- Never yield inside the checked entity/price snapshot itself.
+                if modelIndex%8 == 0 then
+                    task.wait()
+                    assert(active(), "HUD item scan stopped")
+                end
                 local ok, err = pcall(function()
                     if model.ClassName ~= "Model" then return end
                     if not validEntity(model:GetAttribute("entity_client")) then return end
